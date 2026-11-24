@@ -288,7 +288,8 @@ static const flutter::DlIRect FlutterRectToDlIRect(FlutterRect flutter_rect) {
 #define GL_BGRA8_EXT 0x93A1
 #endif
 
-static std::optional<SkColorType> FlutterFormatToSkColorType(uint32_t format) {
+[[maybe_unused]] static std::optional<SkColorType> FlutterFormatToSkColorType(
+    uint32_t format) {
   switch (format) {
     case GL_BGRA8_EXT:
       return kBGRA_8888_SkColorType;
@@ -501,6 +502,7 @@ InferOpenGLPlatformViewCreationCallback(
               view_embedder             // external view embedder
           );
         }
+#if !SLIMPELLER
         return std::make_unique<flutter::PlatformViewEmbedder>(
             shell,                   // delegate
             shell.GetTaskRunners(),  // task runners
@@ -510,6 +512,10 @@ InferOpenGLPlatformViewCreationCallback(
             platform_dispatch_table,  // embedder platform dispatch table
             view_embedder             // external view embedder
         );
+#else   // !SLIMPELLER
+        FML_LOG(FATAL) << "Impeller opt-out unavailable.";
+        return std::unique_ptr<flutter::PlatformViewEmbedder>();
+#endif  // !SLIMPELLER
       });
 #else   // SHELL_ENABLE_GL
   FML_LOG(ERROR) << "This Flutter Engine does not support OpenGL rendering.";
@@ -707,6 +713,7 @@ InferVulkanPlatformViewCreationCallback(
           );
         });
   } else {
+#if !SLIMPELLER
     flutter::EmbedderSurfaceVulkan::VulkanDispatchTable vulkan_dispatch_table =
         {
             .get_instance_proc_address =
@@ -741,6 +748,10 @@ InferVulkanPlatformViewCreationCallback(
               std::move(external_view_embedder)  // external view embedder
           );
         });
+#else   // !SLIMPELLER
+    FML_LOG(FATAL) << "Impeller opt-out unavailable.";
+    return nullptr;
+#endif  // !SLIMPELLER
   }
 #else
   flutter::EmbedderSurfaceVulkan::VulkanDispatchTable vulkan_dispatch_table = {
@@ -860,7 +871,7 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     GrDirectContext* context,
     const FlutterBackingStoreConfig& config,
     const FlutterOpenGLTexture* texture) {
-#ifdef SHELL_ENABLE_GL
+#if defined(SHELL_ENABLE_GL) && !SLIMPELLER
   GrGLTextureInfo texture_info;
   texture_info.fTarget = texture->target;
   texture_info.fID = texture->name;
@@ -906,7 +917,7 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     GrDirectContext* context,
     const FlutterBackingStoreConfig& config,
     const FlutterOpenGLFramebuffer* framebuffer) {
-#ifdef SHELL_ENABLE_GL
+#if defined(SHELL_ENABLE_GL) && !SLIMPELLER
   GrGLFramebufferInfo framebuffer_info = {};
   framebuffer_info.fFormat = framebuffer->target;
   framebuffer_info.fFBOID = framebuffer->name;
@@ -953,7 +964,7 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     GrDirectContext* context,
     const FlutterBackingStoreConfig& config,
     const FlutterOpenGLSurface* surface) {
-#ifdef SHELL_ENABLE_GL
+#if defined(SHELL_ENABLE_GL) && !SLIMPELLER
   GrGLFramebufferInfo framebuffer_info = {};
   framebuffer_info.fFormat = SAFE_ACCESS(surface, format, GL_BGRA8_EXT);
   framebuffer_info.fFBOID = 0;
@@ -1318,7 +1329,7 @@ static sk_sp<SkSurface> MakeSkSurfaceFromBackingStore(
     GrDirectContext* context,
     const FlutterBackingStoreConfig& config,
     const FlutterVulkanBackingStore* vulkan) {
-#ifdef SHELL_ENABLE_VULKAN
+#if defined(SHELL_ENABLE_VULKAN) && !SLIMPELLER
   if (!vulkan->image) {
     FML_LOG(ERROR) << "Embedder supplied null Vulkan image.";
     return nullptr;
