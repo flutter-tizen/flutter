@@ -4,6 +4,7 @@
 
 import("//build/toolchain/custom/custom.gni")
 import("//build/toolchain/ccache.gni")
+import("//build/toolchain/clang.gni")
 
 toolchain("custom") {
   toolchain_bin = "${custom_toolchain}/bin"
@@ -30,6 +31,9 @@ toolchain("custom") {
   syscall_compat_flags = "-include ${syscall_compat_header}"
 
   custom_lib_flags = "-L${custom_toolchain}/lib"
+  if (enable_lto) {
+    custom_lib_flags += " -fuse-ld=lld -Wl,--icf=all"
+  }
 
   # These library switches can apply to all tools below.
   lib_switch = "-l"
