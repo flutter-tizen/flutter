@@ -43,6 +43,7 @@ ContextGLES::ContextGLES(
     VALIDATION_LOG << "Could not create valid reactor.";
     return;
   }
+  reactor_->SetCollectionTaskRunner(io_task_runner);
 
   // Create the shader library.
   {
@@ -187,6 +188,13 @@ bool ContextGLES::EnqueueCommandBuffer(
 // |Context|
 [[nodiscard]] bool ContextGLES::FlushCommandBuffers() {
   return reactor_->React();
+}
+
+// |Context|
+void ContextGLES::SetRasterThreadTaskRunner(
+    std::shared_ptr<fml::BasicTaskRunner> task_runner) {
+  reactor_->SetCollectionTaskRunner(std::move(task_runner),
+                                    std::this_thread::get_id());
 }
 
 bool ContextGLES::FinishQueue() {

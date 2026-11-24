@@ -10,6 +10,7 @@
 #include <string>
 
 #include "fml/closure.h"
+#include "fml/task_runner.h"
 #include "impeller/base/flags.h"
 #include "impeller/base/thread_safety.h"
 #include "impeller/core/allocator.h"
@@ -253,6 +254,9 @@ class Context {
   /// is not threadsafe and should only be used via the ContentContext for
   /// rendering a 2D workload.
   [[nodiscard]] virtual bool FlushCommandBuffers();
+
+  virtual void SetRasterThreadTaskRunner(
+      std::shared_ptr<fml::BasicTaskRunner> task_runner) {}
 
   virtual bool AddTrackingFence(const std::shared_ptr<Texture>& texture) const;
 

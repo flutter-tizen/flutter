@@ -139,6 +139,10 @@ class ContextGLES final : public Context,
   [[nodiscard]] bool FlushCommandBuffers() override;
 
   // |Context|
+  void SetRasterThreadTaskRunner(
+      std::shared_ptr<fml::BasicTaskRunner> task_runner) override;
+
+  // |Context|
   [[nodiscard]] bool FinishQueue() override;
 
   // |Context|

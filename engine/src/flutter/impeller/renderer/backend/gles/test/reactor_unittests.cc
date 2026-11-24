@@ -96,6 +96,37 @@ TEST(ReactorGLES, UntrackedHandle) {
   EXPECT_TRUE(reactor->React());
 }
 
+// Collected handles must not wait for an unrelated operation to be deleted:
+// a static screen may not queue one for a long time.
+TEST(ReactorGLES, DeletesCollectedHandlesWithoutPendingOperations) {
+  auto mock_gles_impl = std::make_unique<MockGLESImpl>();
+  GLuint next_name = 1234;
+  EXPECT_CALL(*mock_gles_impl, GenTextures(1, _))
+      .Times(2)
+      .WillRepeatedly(
+          [&](GLsizei size, GLuint* names) { names[0] = next_name++; });
+  int deleted = 0;
+  EXPECT_CALL(*mock_gles_impl, DeleteTextures(1, _))
+      .Times(2)
+      .WillRepeatedly([&](GLsizei size, const GLuint* names) { deleted++; });
+
+  std::shared_ptr<MockGLES> mock_gles =
+      MockGLES::Init(std::move(mock_gles_impl));
+  ProcTableGLES::Resolver resolver = kMockResolverGLES;
+  auto proc_table = std::make_unique<ProcTableGLES>(resolver);
+  auto worker = std::make_shared<TestWorker>();
+  auto reactor = std::make_shared<ReactorGLES>(std::move(proc_table));
+  reactor->AddWorker(worker);
+
+  HandleGLES tracked = reactor->CreateHandle(HandleType::kTexture);
+  HandleGLES untracked = reactor->CreateUntrackedHandle(HandleType::kTexture);
+  reactor->CollectHandle(tracked);
+  reactor->CollectHandle(untracked);
+  EXPECT_TRUE(reactor->React());
+  // Deleted by the reaction, not later by the reactor's destructor.
+  EXPECT_EQ(deleted, 2);
+}
+
 TEST(ReactorGLES, NameUntrackedHandle) {
   auto mock_gles_impl = std::make_unique<NiceMock<MockGLESImpl>>();
   NiceMock<MockGLESImpl>* raw_mock_gles = mock_gles_impl.get();
@@ -211,6 +242,37 @@ TEST(ReactorGLES, FramebufferDeletedOnOwnerThread) {
   EXPECT_EQ(cleanup_thread, std::thread::id());
 
   EXPECT_TRUE(reactor->AddOperation([](const ReactorGLES& reactor) {}));
+  EXPECT_TRUE(reactor->React());
+  EXPECT_EQ(cleanup_thread, std::this_thread::get_id());
+}
+
+TEST(ReactorGLES,
+     FramebufferDeletedOnOwnerThreadWithoutPendingOperationsAfterOtherThread) {
+  auto mock_gles_impl = std::make_unique<MockGLESImpl>();
+  EXPECT_CALL(*mock_gles_impl, GenFramebuffers(1, _))
+      .WillOnce([](GLsizei size, GLuint* names) { names[0] = 1234; });
+
+  std::shared_ptr<MockGLES> mock_gles =
+      MockGLES::Init(std::move(mock_gles_impl));
+  ProcTableGLES::Resolver resolver = kMockResolverGLES;
+  auto proc_table = std::make_unique<ProcTableGLES>(resolver);
+  auto worker = std::make_shared<TestWorker>();
+  auto reactor = std::make_shared<ReactorGLES>(std::move(proc_table));
+  reactor->AddWorker(worker);
+
+  HandleGLES handle = reactor->CreateHandle(HandleType::kFrameBuffer);
+  std::thread::id cleanup_thread;
+  reactor->RegisterCleanupCallback(
+      handle, [&]() { cleanup_thread = std::this_thread::get_id(); });
+  reactor->CollectHandle(handle);
+
+  // Another worker (e.g. IO thread) consolidates first and skips the FBO.
+  std::thread other_thread([&] { EXPECT_TRUE(reactor->React()); });
+  other_thread.join();
+  EXPECT_EQ(cleanup_thread, std::thread::id());
+
+  // Subsequent FlushCommandBuffers() on the owner thread has no queued ops,
+  // yet must still know that the deferred FBO is pending collection.
   EXPECT_TRUE(reactor->React());
   EXPECT_EQ(cleanup_thread, std::this_thread::get_id());
 }

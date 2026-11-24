@@ -13,6 +13,7 @@
 #include "flutter/common/constants.h"
 #include "flutter/common/graphics/persistent_cache.h"
 #include "flutter/flow/layers/offscreen_surface.h"
+#include "flutter/fml/task_runner_util.h"
 #include "flutter/fml/time/time_delta.h"
 #include "flutter/fml/time/time_point.h"
 #include "flutter/shell/common/base64.h"
@@ -89,6 +90,14 @@ void Rasterizer::Setup(std::unique_ptr<Surface> surface) {
   auto context_switch = surface_->MakeRenderContextCurrent();
   if (context_switch->GetResult()) {
     compositor_context_->OnGrContextCreated();
+#if IMPELLER_SUPPORTS_RENDERING
+    if (auto aiks_context = surface_->GetAiksContext()) {
+      aiks_context->GetContext()->SetRasterThreadTaskRunner(
+          std::make_shared<fml::ConditionalBasicTaskRunner>(
+              delegate_.GetTaskRunners().GetRasterTaskRunner(),
+              [weak = GetWeakPtr()]() { return static_cast<bool>(weak); }));
+    }
+#endif  // IMPELLER_SUPPORTS_RENDERING
   }
 
   if (external_view_embedder_ &&
@@ -737,6 +746,17 @@ std::unique_ptr<FrameItem> Rasterizer::DrawToSurfacesUnsafe(
     surface_->GetContext()->performDeferredCleanup(kSkiaCleanupExpiration);
   }
 #endif  //  !SLIMPELLER
+#if IMPELLER_SUPPORTS_RENDERING
+  // The layer trees replaced above may have held the last references to
+  // textures, such as images that the app has already disposed. Like the
+  // deferred cleanup above, delete them now that the frame is done: a static
+  // screen may not render another frame for a long time.
+  if (impeller_context_) {
+    if (auto context = impeller_context_->GetContext()) {
+      [[maybe_unused]] bool flushed = context->FlushCommandBuffers();
+    }
+  }
+#endif  // IMPELLER_SUPPORTS_RENDERING
 
   if (resubmitted_tasks.empty()) {
     return nullptr;
