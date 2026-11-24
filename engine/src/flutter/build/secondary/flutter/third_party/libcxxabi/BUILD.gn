@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/toolchain/clang.gni")
+
 config("libcxxabi_config") {
   common_cc_flags = [
     "-nostdinc++",
@@ -39,6 +41,12 @@ source_set("libcxxabi") {
   configs += [ "//build/config/compiler:cxx_version_20" ]
 
   configs += [ "//flutter/third_party/libcxx:src_include" ]
+
+  # Avoid ARM32 R_ARM_THM_JUMP11 to _Unwind_Resume and prevent libc++abi's
+  # exception personalities from forcing .eh_frame across the full LTO module.
+  if (is_linux && enable_lto) {
+    cflags_cc = [ "-fno-lto" ]
+  }
 
   # No translation units in the engine are built with exceptions. But, using
   # Objective-C exceptions requires some infrastructure setup for exceptions,
