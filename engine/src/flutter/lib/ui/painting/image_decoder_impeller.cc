@@ -238,6 +238,91 @@ absl::StatusOr<DecodedBitmap> HandlePremultiplication(
   return DecodedBitmap{.bitmap = premul_bitmap, .allocator = premul_allocator};
 }
 
+bool HasFour8BitChannels(SkColorType type) {
+  switch (type) {
+    case kRGBA_8888_SkColorType:
+    case kBGRA_8888_SkColorType:
+    case kRGB_888x_SkColorType:
+    case kSRGBA_8888_SkColorType:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Rounded average of four 4-byte pixels, two 8-bit channels per 16-bit lane.
+uint32_t Average4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+  constexpr uint32_t kLanes = 0x00FF00FF;
+  constexpr uint32_t kRound = 0x00020002;
+  const uint32_t even =
+      (((a & kLanes) + (b & kLanes) + (c & kLanes) + (d & kLanes) + kRound) >>
+       2) &
+      kLanes;
+  const uint32_t odd = ((((a >> 8) & kLanes) + ((b >> 8) & kLanes) +
+                         ((c >> 8) & kLanes) + ((d >> 8) & kLanes) + kRound) >>
+                        2) &
+                       kLanes;
+  return even | (odd << 8);
+}
+
+// Writes the average of each 2x2 block of |src| (or 2x1 and 1x2 where only
+// one dimension is halved) to |dst|. Both have four 8-bit channels (see
+// HasFour8BitChannels), which are averaged independently.
+void Halve8888(const SkPixmap& src, const SkPixmap& dst) {
+  const bool halve_x = dst.width() != src.width();
+  const bool halve_y = dst.height() != src.height();
+  for (int y = 0; y < dst.height(); y++) {
+    const int y0 = halve_y ? 2 * y : y;
+    const int y1 = halve_y ? std::min(y0 + 1, src.height() - 1) : y0;
+    const uint32_t* row0 = src.addr32(0, y0);
+    const uint32_t* row1 = src.addr32(0, y1);
+    uint32_t* out = dst.writable_addr32(0, y);
+    for (int x = 0; x < dst.width(); x++) {
+      const int x0 = halve_x ? 2 * x : x;
+      const int x1 = halve_x ? std::min(x0 + 1, src.width() - 1) : x0;
+      out[x] = Average4(row0[x0], row0[x1], row1[x0], row1[x1]);
+    }
+  }
+}
+
+// Repeatedly halves |bitmap| on each axis that exceeds 2x |target_size| so
+// that the final bilinear scalePixels() does not alias.
+DecodedBitmap BoxFilterForResize(
+    const std::shared_ptr<SkBitmap>& bitmap,
+    const SkISize& target_size,
+    const std::shared_ptr<impeller::Allocator>& allocator) {
+  DecodedBitmap source{.bitmap = bitmap};
+  const int64_t double_target_width = int64_t{2} * target_size.width();
+  const int64_t double_target_height = int64_t{2} * target_size.height();
+  while (source.bitmap->width() > double_target_width ||
+         source.bitmap->height() > double_target_height) {
+    const SkISize half =
+        SkISize::Make(source.bitmap->width() > double_target_width
+                          ? (source.bitmap->width() + 1) / 2
+                          : source.bitmap->width(),
+                      source.bitmap->height() > double_target_height
+                          ? (source.bitmap->height() + 1) / 2
+                          : source.bitmap->height());
+    auto half_allocator = std::make_shared<ImpellerAllocator>(allocator);
+    auto half_bitmap = std::make_shared<SkBitmap>();
+    half_bitmap->setInfo(source.bitmap->info().makeDimensions(half));
+    if (!half_bitmap->tryAllocPixels(half_allocator.get())) {
+      break;
+    }
+    if (HasFour8BitChannels(source.bitmap->colorType())) {
+      Halve8888(source.bitmap->pixmap(), half_bitmap->pixmap());
+    } else if (!source.bitmap->pixmap().scalePixels(
+                   half_bitmap->pixmap(),
+                   SkSamplingOptions(SkFilterMode::kLinear,
+                                     SkMipmapMode::kNone))) {
+      break;
+    }
+    source = DecodedBitmap{.bitmap = std::move(half_bitmap),
+                           .allocator = std::move(half_allocator)};
+  }
+  return source;
+}
+
 absl::StatusOr<ImageDecoderImpeller::DecompressResult> ResizeOnCpu(
     const std::shared_ptr<SkBitmap>& bitmap,
     const SkISize& target_size,
@@ -256,7 +341,9 @@ absl::StatusOr<ImageDecoderImpeller::DecompressResult> ResizeOnCpu(
     FML_DLOG(ERROR) << error;
     return absl::ResourceExhaustedError(error);
   }
-  if (!bitmap->pixmap().scalePixels(
+  const DecodedBitmap source =
+      BoxFilterForResize(bitmap, target_size, allocator);
+  if (!source.bitmap->pixmap().scalePixels(
           scaled_bitmap->pixmap(),
           SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone))) {
     FML_LOG(ERROR) << "Could not scale decoded bitmap data.";
@@ -433,9 +520,17 @@ ImageDecoderImpeller::DecompressTexture(
   std::shared_ptr<ImpellerAllocator> bitmap_allocator =
       premultiplied->allocator;
 
+  // The GPU resize is a bilinear blit of the decoded image, which aliases
+  // when it shrinks the image to less than half its size. Compressed formats
+  // that decode at a reduced scale (JPEG) rarely get there. Shrink the others
+  // on the CPU by box-filtering and skip uploading the full-size image to the
+  // GPU.
+  const bool large_reduction =
+      bitmap->width() > int64_t{2} * target_size.width() ||
+      bitmap->height() > int64_t{2} * target_size.height();
   if (source_size.width() > max_texture_size.width ||
       source_size.height() > max_texture_size.height ||
-      !capabilities->SupportsTextureToTextureBlits()) {
+      !capabilities->SupportsTextureToTextureBlits() || large_reduction) {
     return ResizeOnCpu(bitmap, target_size, allocator);
   }
 
@@ -476,10 +571,9 @@ ImageDecoderImpeller::UnsafeUploadTextureToPrivate(
   texture_descriptor.format = image_info.format;
   texture_descriptor.size = {image_info.size.width, image_info.size.height};
   texture_descriptor.mip_count = texture_descriptor.size.MipCount();
-  if (context->GetBackendType() == impeller::Context::BackendType::kMetal &&
-      resize_info.has_value()) {
-    // The MPS used to resize images on iOS does not require mip generation.
-    // Remove mip count if we are resizing the image on the GPU.
+  if (resize_info.has_value()) {
+    // When resizing on the GPU the decoded texture is only the source of the
+    // resize blit, which reads the base level. Its mips are never sampled.
     texture_descriptor.mip_count = 1;
   }
 

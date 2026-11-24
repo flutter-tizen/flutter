@@ -900,11 +900,11 @@ TEST(ImageDecoderTest, VerifySimpleDecoding) {
           .SetSupportsTextureToTextureBlits(false)
           .Build();
   // Bitmap sizes reflect the original image size as resizing is done on the
-  // GPU if the src size is smaller than the max texture size.
+  // GPU if the src size is smaller than the max texture size and within 2x.
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
   auto result_1 = ImageDecoderImpeller::DecompressTexture(
-      descriptor.get(), {.target_width = 6, .target_height = 2}, {1000, 1000},
+      descriptor.get(), {.target_width = 50, .target_height = 16}, {1000, 1000},
       /*supports_wide_gamut=*/false, capabilities, allocator);
   ASSERT_TRUE(result_1.ok());
   EXPECT_EQ(result_1->image_info.size.width, 75);
@@ -1066,6 +1066,116 @@ TEST_F(ImageDecoderFixtureTest, NullCheckBuffer) {
 
   EXPECT_FALSE(allocator.allocPixelRef(nullptr));
 }
+
+#if IMPELLER_SUPPORTS_RENDERING
+TEST(ImageDecoderTest, ImpellerBoxFilterLargeReductions) {
+  std::shared_ptr<impeller::Capabilities> capabilities =
+      impeller::CapabilitiesBuilder()
+          .SetSupportsTextureToTextureBlits(true)
+          .Build();
+  std::shared_ptr<impeller::Allocator> allocator =
+      std::make_shared<impeller::TestImpellerAllocator>();
+
+  // Reductions past 2x box-filter on the CPU instead of deferring to a GPU
+  // bilinear blit.
+  auto jpeg_data = flutter::testing::OpenFixtureAsSkData("Horizontal.jpg");
+  ImageGeneratorRegistry registry;
+  auto generator = registry.CreateCompatibleGenerator(jpeg_data);
+  ASSERT_TRUE(generator);
+  auto jpeg_descriptor = fml::MakeRefCounted<ImageDescriptor>(
+      std::move(jpeg_data), std::move(generator));
+  auto large_reduction = ImageDecoderImpeller::DecompressTexture(
+      jpeg_descriptor.get(), {.target_width = 6, .target_height = 2},
+      {1000, 1000}, /*supports_wide_gamut=*/false, capabilities, allocator);
+  ASSERT_TRUE(large_reduction.ok());
+  EXPECT_EQ(large_reduction->image_info.size.width, 6);
+  EXPECT_EQ(large_reduction->image_info.size.height, 2);
+  EXPECT_FALSE(large_reduction->resize_info.has_value());
+
+  // Odd-sized large reductions keep the trailing row and column instead of
+  // truncating right/bottom borders during repeated 2x2 halving.
+  SkImageInfo odd_info =
+      SkImageInfo::Make(9, 9, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+  SkBitmap odd_bitmap;
+  odd_bitmap.allocPixels(odd_info, 9 * 4);
+  odd_bitmap.eraseColor(SK_ColorBLACK);
+  for (int i = 0; i < 9; i++) {
+    *odd_bitmap.getAddr32(i, 0) = 0xFFFFFFFF;
+    *odd_bitmap.getAddr32(i, 8) = 0xFFFFFFFF;
+    *odd_bitmap.getAddr32(0, i) = 0xFFFFFFFF;
+    *odd_bitmap.getAddr32(8, i) = 0xFFFFFFFF;
+  }
+  auto odd_data = SkData::MakeWithCopy(odd_bitmap.getPixels(),
+                                       odd_bitmap.computeByteSize());
+  auto odd_descriptor = fml::MakeRefCounted<ImageDescriptor>(
+      std::move(odd_data), ImageDescriptor::CreateImageInfo(odd_info), 9 * 4);
+  auto odd_result = ImageDecoderImpeller::DecompressTexture(
+      odd_descriptor.get(), {.target_width = 2, .target_height = 2},
+      {1000, 1000}, /*supports_wide_gamut=*/false, capabilities, allocator);
+  ASSERT_TRUE(odd_result.ok());
+  const uint8_t* odd_pixels = odd_result->device_buffer->OnGetContents();
+  EXPECT_GT(odd_pixels[0], 0u);
+  EXPECT_GT(odd_pixels[1 * 4], 0u);
+  EXPECT_GT(odd_pixels[2 * 4], 0u);
+  EXPECT_GT(odd_pixels[3 * 4], 0u);
+
+  // Box-filtering a 1px checkerboard down by 4x averages to mid-gray instead
+  // of aliasing to all-black or all-white.
+  SkImageInfo checker_info =
+      SkImageInfo::Make(16, 16, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+  SkBitmap checker_bitmap;
+  checker_bitmap.allocPixels(checker_info, 16 * 4);
+  for (int y = 0; y < 16; y++) {
+    for (int x = 0; x < 16; x++) {
+      *checker_bitmap.getAddr32(x, y) =
+          ((x + y) % 2 == 0) ? 0xFFFFFFFF : 0xFF000000;
+    }
+  }
+  auto checker_data = SkData::MakeWithCopy(checker_bitmap.getPixels(),
+                                           checker_bitmap.computeByteSize());
+  auto checker_descriptor = fml::MakeRefCounted<ImageDescriptor>(
+      std::move(checker_data), ImageDescriptor::CreateImageInfo(checker_info),
+      16 * 4);
+  auto checker_result = ImageDecoderImpeller::DecompressTexture(
+      checker_descriptor.get(), {.target_width = 4, .target_height = 4},
+      {1000, 1000}, /*supports_wide_gamut=*/false, capabilities, allocator);
+  ASSERT_TRUE(checker_result.ok());
+  EXPECT_FALSE(checker_result->resize_info.has_value());
+  const uint8_t* checker_pixels =
+      checker_result->device_buffer->OnGetContents();
+  for (int i = 0; i < 4 * 4; i++) {
+    EXPECT_NEAR(checker_pixels[i * 4], 128, 1);
+    EXPECT_EQ(checker_pixels[i * 4 + 3], 255);
+  }
+
+  // Single-axis reduction (>2x horizontally, 1x vertically) halves only X.
+  SkImageInfo stripe_info =
+      SkImageInfo::Make(16, 4, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+  SkBitmap stripe_bitmap;
+  stripe_bitmap.allocPixels(stripe_info, 16 * 4);
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 16; x++) {
+      *stripe_bitmap.getAddr32(x, y) = (x % 2 == 0) ? 0xFFFFFFFF : 0xFF000000;
+    }
+  }
+  auto stripe_data = SkData::MakeWithCopy(stripe_bitmap.getPixels(),
+                                          stripe_bitmap.computeByteSize());
+  auto stripe_descriptor = fml::MakeRefCounted<ImageDescriptor>(
+      std::move(stripe_data), ImageDescriptor::CreateImageInfo(stripe_info),
+      16 * 4);
+  auto stripe_result = ImageDecoderImpeller::DecompressTexture(
+      stripe_descriptor.get(), {.target_width = 4, .target_height = 4},
+      {1000, 1000}, /*supports_wide_gamut=*/false, capabilities, allocator);
+  ASSERT_TRUE(stripe_result.ok());
+  EXPECT_EQ(stripe_result->image_info.size.width, 4);
+  EXPECT_EQ(stripe_result->image_info.size.height, 4);
+  const uint8_t* stripe_pixels = stripe_result->device_buffer->OnGetContents();
+  for (int i = 0; i < 4 * 4; i++) {
+    EXPECT_NEAR(stripe_pixels[i * 4], 128, 1);
+    EXPECT_EQ(stripe_pixels[i * 4 + 3], 255);
+  }
+}
+#endif  // IMPELLER_SUPPORTS_RENDERING
 
 }  // namespace testing
 }  // namespace flutter
