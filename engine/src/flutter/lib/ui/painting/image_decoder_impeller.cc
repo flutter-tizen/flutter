@@ -559,12 +559,12 @@ ImageDecoderImpeller::UnsafeUploadTextureToPrivate(
   texture_descriptor.storage_mode = impeller::StorageMode::kDevicePrivate;
   texture_descriptor.format = image_info.format;
   texture_descriptor.size = {image_info.size.width, image_info.size.height};
-  texture_descriptor.mip_count = texture_descriptor.size.MipCount();
-  if (resize_info.has_value()) {
-    // When resizing on the GPU the decoded texture is only the source of the
-    // resize blit, which reads the base level. Its mips are never sampled.
-    texture_descriptor.mip_count = 1;
-  }
+  // Decoded images get no mip chain, as in DALi image visuals: the chain
+  // costs a third more texture memory and only helps when an image is drawn
+  // minified with a mipmap filter. Apps that decode at the drawn size
+  // (cacheWidth/cacheHeight, ResizeImage) never minify. Without mips the
+  // sampler falls back to linear filtering of the base level.
+  texture_descriptor.mip_count = 1;
 
   auto dest_texture =
       context->GetResourceAllocator()->CreateTexture(texture_descriptor);
@@ -607,7 +607,7 @@ ImageDecoderImpeller::UnsafeUploadTextureToPrivate(
     resize_desc.storage_mode = impeller::StorageMode::kDevicePrivate;
     resize_desc.format = image_info.format;
     resize_desc.size = {resize_info->width(), resize_info->height()};
-    resize_desc.mip_count = resize_desc.size.MipCount();
+    resize_desc.mip_count = 1;
     resize_desc.usage = impeller::TextureUsage::kShaderRead;
     if (context->GetBackendType() == impeller::Context::BackendType::kMetal) {
       // Resizing requires a MPS on Metal platforms.

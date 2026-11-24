@@ -655,8 +655,43 @@ Rasterizer::DoDrawResult Rasterizer::DrawToSurfaces(
             }));
   }
   frame_timings_recorder.AssertInState(FrameTimingsRecorder::State::kRasterEnd);
+  ScheduleIdleRenderTargetRelease();
 
   return result;
+}
+
+// Long enough that a running or briefly paused animation keeps its layers;
+// the next animation after a release allocates them again once.
+static constexpr fml::TimeDelta kIdleRenderTargetRelease =
+    fml::TimeDelta::FromMilliseconds(1000);
+
+void Rasterizer::ScheduleIdleRenderTargetRelease() {
+#if IMPELLER_SUPPORTS_RENDERING
+  if (!surface_ || !surface_->GetAiksContext()) {
+    return;
+  }
+  const uint64_t frame = ++drawn_frame_count_;
+  delegate_.GetTaskRunners().GetRasterTaskRunner()->PostDelayedTask(
+      [weak = GetWeakPtr(), frame]() {
+        if (!weak || weak->drawn_frame_count_ != frame || !weak->surface_) {
+          return;
+        }
+        auto aiks_context = weak->surface_->GetAiksContext();
+        if (!aiks_context) {
+          return;
+        }
+        auto context_switch = weak->surface_->MakeRenderContextCurrent();
+        if (!context_switch->GetResult()) {
+          return;
+        }
+        aiks_context->ClearRenderTargetCache();
+        // The GLES backend deletes released objects only when it next reacts
+        // on this thread, which a static screen would not do.
+        [[maybe_unused]] bool flushed =
+            aiks_context->GetContext()->FlushCommandBuffers();
+      },
+      kIdleRenderTargetRelease);
+#endif  // IMPELLER_SUPPORTS_RENDERING
 }
 
 std::unique_ptr<FrameItem> Rasterizer::DrawToSurfacesUnsafe(

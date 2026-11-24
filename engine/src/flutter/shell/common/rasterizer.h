@@ -255,6 +255,12 @@ class Rasterizer final : public SnapshotDelegate,
   ///
   void ClearRenderTargetCache() const;
 
+  /// Frees the offscreen render targets Impeller keeps for reuse once no frame
+  /// has been drawn for a while. They are otherwise released only by further
+  /// frames or a low-memory warning, so a static screen keeps the layers of
+  /// its last animation.
+  void ScheduleIdleRenderTargetRelease();
+
   //----------------------------------------------------------------------------
   /// @brief      Gets a weak pointer to the rasterizer. The rasterizer may only
   ///             be accessed on the raster task runner.
@@ -790,6 +796,7 @@ class Rasterizer final : public SnapshotDelegate,
   static DrawStatus ToDrawStatus(DoDrawStatus status);
 
   bool is_torn_down_ = false;
+  uint64_t drawn_frame_count_ = 0;
   Delegate& delegate_;
   [[maybe_unused]] MakeGpuImageBehavior gpu_image_behavior_;
   std::shared_ptr<impeller::ImpellerContextFuture> impeller_context_;
