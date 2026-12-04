@@ -490,13 +490,22 @@ InferOpenGLPlatformViewCreationCallback(
         std::shared_ptr<flutter::EmbedderExternalViewEmbedder> view_embedder =
             std::move(external_view_embedder);
         if (enable_impeller) {
+          // Each surface has independent GL contexts, including surfaces of
+          // engines spawned into the same isolate group. Give its Impeller
+          // Reactor a dedicated IO thread so pipeline compilation can only run
+          // with that surface's resource context current. The aliasing
+          // shared_ptr keeps the thread alive for the Reactor's lifetime.
+          auto io_thread = std::make_shared<fml::Thread>("io.impeller.surface");
+          auto thread_task_runner = io_thread->GetTaskRunner();
+          std::shared_ptr<fml::BasicTaskRunner> io_task_runner(
+              io_thread, thread_task_runner.get());
           return std::make_unique<flutter::PlatformViewEmbedder>(
               shell,                   // delegate
               shell.GetTaskRunners(),  // task runners
               std::make_unique<flutter::EmbedderSurfaceGLImpeller>(
                   gl_dispatch_table, fbo_reset_after_present, view_embedder,
-                  shell.GetShutdownSafeIOTaskRunner(),
-                  impeller_flags),      // embedder_surface
+                  std::move(io_task_runner), impeller_flags,
+                  /*use_dedicated_io_runner=*/true),
               platform_dispatch_table,  // embedder platform dispatch table
               view_embedder             // external view embedder
           );
