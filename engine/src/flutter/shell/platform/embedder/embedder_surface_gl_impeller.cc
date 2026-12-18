@@ -66,9 +66,12 @@ EmbedderSurfaceGLImpeller::EmbedderSurfaceGLImpeller(
     bool fbo_reset_after_present,
     std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder,
     std::shared_ptr<fml::BasicTaskRunner> io_task_runner,
-    impeller::Flags impeller_flags)
+    impeller::Flags impeller_flags,
+    bool use_dedicated_io_runner)
     : gl_dispatch_table_(std::move(gl_dispatch_table)),
       fbo_reset_after_present_(fbo_reset_after_present),
+      io_task_runner_(std::move(io_task_runner)),
+      use_dedicated_io_runner_(use_dedicated_io_runner),
       external_view_embedder_(std::move(external_view_embedder)),
       worker_(std::make_shared<ReactorWorker>()) {
   // Make sure all required members of the dispatch table are checked.
@@ -94,7 +97,7 @@ EmbedderSurfaceGLImpeller::EmbedderSurfaceGLImpeller(
 
   impeller_context_ = impeller::ContextGLES::Create(
       impeller_flags, std::move(gl), shader_mappings,
-      /*enable_gpu_tracing=*/false, std::move(io_task_runner));
+      /*enable_gpu_tracing=*/false, io_task_runner_);
 
   if (!impeller_context_) {
     FML_LOG(ERROR) << "Could not create Impeller context.";
@@ -105,6 +108,17 @@ EmbedderSurfaceGLImpeller::EmbedderSurfaceGLImpeller(
   if (!worker_id.has_value()) {
     FML_LOG(ERROR) << "Could not add reactor worker.";
     return;
+  }
+
+  if (use_dedicated_io_runner_ && io_task_runner_) {
+    io_task_runner_->PostTask(
+        [gl_dispatch_table = gl_dispatch_table_, worker = worker_]() {
+          if (gl_dispatch_table.gl_make_resource_current_callback()) {
+            worker->SetReactionsAllowedOnCurrentThread(true);
+          } else {
+            FML_DLOG(ERROR) << "Could not make the resource context current.";
+          }
+        });
   }
 
   gl_dispatch_table_.gl_clear_current_callback();
@@ -207,6 +221,9 @@ EmbedderSurfaceGLImpeller::CreateImpellerContext() const {
 // |EmbedderSurface|
 sk_sp<GrDirectContext> EmbedderSurfaceGLImpeller::CreateResourceContext()
     const {
+  if (use_dedicated_io_runner_) {
+    return nullptr;
+  }
   if (gl_dispatch_table_.gl_make_resource_current_callback()) {
     worker_->SetReactionsAllowedOnCurrentThread(true);
   } else {
@@ -218,6 +235,9 @@ sk_sp<GrDirectContext> EmbedderSurfaceGLImpeller::CreateResourceContext()
 
 // |EmbedderSurface|
 void EmbedderSurfaceGLImpeller::ReleaseResourceContext() const {
+  if (use_dedicated_io_runner_) {
+    return;
+  }
   worker_->SetReactionsAllowedOnCurrentThread(false);
   gl_dispatch_table_.gl_clear_current_callback();
 }

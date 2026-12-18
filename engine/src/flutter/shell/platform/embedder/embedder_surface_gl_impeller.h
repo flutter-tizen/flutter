@@ -34,7 +34,8 @@ class EmbedderSurfaceGLImpeller final : public EmbedderSurface,
       bool fbo_reset_after_present,
       std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder,
       std::shared_ptr<fml::BasicTaskRunner> io_task_runner,
-      impeller::Flags impeller_flags = {});
+      impeller::Flags impeller_flags = {},
+      bool use_dedicated_io_runner = false);
 
   ~EmbedderSurfaceGLImpeller() override;
 
@@ -46,6 +47,8 @@ class EmbedderSurfaceGLImpeller final : public EmbedderSurface,
   bool valid_ = false;
   EmbedderSurfaceGLSkia::GLDispatchTable gl_dispatch_table_;
   bool fbo_reset_after_present_;
+  std::shared_ptr<fml::BasicTaskRunner> io_task_runner_;
+  bool use_dedicated_io_runner_;
   std::shared_ptr<impeller::ContextGLES> impeller_context_;
   std::shared_ptr<EmbedderExternalViewEmbedder> external_view_embedder_;
   std::shared_ptr<ReactorWorker> worker_;
