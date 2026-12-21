@@ -25,6 +25,7 @@
 #include "flutter/fml/thread.h"
 #include "flutter/lib/ui/painting/image.h"
 #include "flutter/runtime/dart_vm.h"
+#include "flutter/shell/platform/embedder/embedder_engine.h"
 #include "flutter/shell/platform/embedder/embedder_surface_gl_impeller.h"
 #include "flutter/shell/platform/embedder/tests/embedder_assertions.h"
 #include "flutter/shell/platform/embedder/tests/embedder_config_builder.h"
@@ -50,6 +51,66 @@ TEST_F(EmbedderTest, CanCreateOpenGLRenderingEngine) {
   builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
+}
+
+TEST_F(EmbedderTest, SpawnedEngineRetriesSurfaceCreationAfterContextFailure) {
+  auto& context = GetEmbedderContext<EmbedderTestContextGL>();
+  static std::atomic<int> make_current_attempts{0};
+  static std::atomic<bool> fail_make_current{false};
+  static auto original_make_current =
+      context.GetRendererConfig().open_gl.make_current;
+  original_make_current = context.GetRendererConfig().open_gl.make_current;
+  context.GetRendererConfig().open_gl.make_current = [](void* user_data) {
+    make_current_attempts.fetch_add(1);
+    if (fail_make_current.load()) {
+      return false;
+    }
+    return original_make_current(user_data);
+  };
+
+  EmbedderConfigBuilder builder(context);
+  builder.SetSurface(DlISize(800, 600));
+  auto parent = builder.LaunchEngine();
+  ASSERT_TRUE(parent.is_valid());
+
+  make_current_attempts.store(0);
+  FlutterSpawnConfig config = {};
+  config.struct_size = sizeof(FlutterSpawnConfig);
+  config.user_data = &context;
+  FlutterEngine spawned = nullptr;
+  ASSERT_EQ(FlutterEngineSpawn(parent.get(), &config, &spawned), kSuccess);
+  ASSERT_NE(spawned, nullptr);
+  auto* spawned_engine = reinterpret_cast<EmbedderEngine*>(spawned);
+  EXPECT_TRUE(spawned_engine->IsSurfaceCreationPendingForTesting());
+  fail_make_current.store(true);
+
+  FlutterWindowMetricsEvent event = {};
+  event.struct_size = sizeof(FlutterWindowMetricsEvent);
+  event.width = 800;
+  event.height = 600;
+  event.pixel_ratio = 1.0;
+  EXPECT_EQ(FlutterEngineSendWindowMetricsEvent(spawned, &event),
+            kInvalidArguments);
+  const int failed_attempts = make_current_attempts.load();
+  EXPECT_GT(failed_attempts, 0);
+  EXPECT_TRUE(spawned_engine->IsSurfaceCreationPendingForTesting());
+
+  fail_make_current.store(false);
+  ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(spawned, &event), kSuccess);
+  const int successful_attempts = make_current_attempts.load();
+  EXPECT_GT(successful_attempts, failed_attempts);
+  EXPECT_FALSE(spawned_engine->IsSurfaceCreationPendingForTesting());
+
+  fail_make_current.store(true);
+  event.width = 801;
+  event.height = 601;
+  const auto resize_result =
+      FlutterEngineSendWindowMetricsEvent(spawned, &event);
+  fail_make_current.store(false);
+  ASSERT_EQ(resize_result, kSuccess);
+  EXPECT_FALSE(spawned_engine->IsSurfaceCreationPendingForTesting());
+
+  ASSERT_EQ(FlutterEngineShutdown(spawned), kSuccess);
 }
 
 //------------------------------------------------------------------------------

@@ -137,6 +137,10 @@ class EmbedderEngine {
 
   const FlutterProjectArgs& GetSpawnProjectArgs() const;
 
+  bool IsSurfaceCreationPendingForTesting() const {
+    return surface_creation_pending_;
+  }
+
  private:
   void RegisterMicrotaskFlushCallback();
   void UnregisterMicrotaskFlushCallback();
@@ -166,6 +170,11 @@ class EmbedderEngine {
   std::vector<std::string> vulkan_device_extension_names_;
   std::vector<const char*> vulkan_device_extension_name_pointers_;
   std::string vulkan_cache_path_;
+
+  // Spawned engines start without a view-dependent rendering surface. The
+  // first viewport metrics event completes surface initialization. An engine
+  // that never receives viewport metrics remains headless.
+  bool surface_creation_pending_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(EmbedderEngine);
 };

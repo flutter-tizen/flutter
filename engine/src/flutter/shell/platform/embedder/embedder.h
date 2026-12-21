@@ -3721,6 +3721,12 @@ FlutterEngineResult FlutterEngineSetNextFrameCallback(
 ///             |FlutterEngineRun| and |FlutterEngineRunInitialized| must
 ///             not be called on a spawned engine.
 ///
+///             No view-dependent rendering surface is created during this
+///             call. After attaching a renderer, the embedder must send the
+///             initial window metrics event. The first such event creates the
+///             rendering surface. A spawned engine that never receives window
+///             metrics remains headless and can still run Dart code.
+///
 ///             The parent engine must be running (i.e. it must have been
 ///             launched with |FlutterEngineRun| or
 ///             |FlutterEngineRunInitialized|) and must remain alive until all

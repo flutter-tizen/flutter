@@ -1120,7 +1120,7 @@ TEST_F(EmbedderTest,
       });
 
   context.GetCompositor().SetPlatformViewRendererCallback(
-      [&](const FlutterLayer& layer, GrDirectContext *
+      [&](const FlutterLayer& layer, GrDirectContext*
           /* don't use because software compositor */) -> sk_sp<SkImage> {
         auto surface = CreateRenderSurface(
             layer, nullptr /* null because software compositor */);
@@ -1261,7 +1261,7 @@ TEST_F(EmbedderTest, NoLayerCreatedForTransparentOverlayOnTopOfPlatformLayer) {
       });
 
   context.GetCompositor().SetPlatformViewRendererCallback(
-      [&](const FlutterLayer& layer, GrDirectContext *
+      [&](const FlutterLayer& layer, GrDirectContext*
           /* don't use because software compositor */) -> sk_sp<SkImage> {
         auto surface = CreateRenderSurface(
             layer, nullptr /* null because software compositor */);
@@ -1398,7 +1398,7 @@ TEST_F(EmbedderTest, NoLayerCreatedForNoOverlayOnTopOfPlatformLayer) {
       });
 
   context.GetCompositor().SetPlatformViewRendererCallback(
-      [&](const FlutterLayer& layer, GrDirectContext *
+      [&](const FlutterLayer& layer, GrDirectContext*
           /* don't use because software compositor */) -> sk_sp<SkImage> {
         auto surface = CreateRenderSurface(
             layer, nullptr /* null because software compositor */);
@@ -4531,7 +4531,13 @@ TEST_F(EmbedderTest, SpawnedEngineRunsCustomEntrypoint) {
   FlutterEngine spawned = nullptr;
   ASSERT_EQ(FlutterEngineSpawn(parent.get(), &config, &spawned), kSuccess);
   ASSERT_NE(spawned, nullptr);
+  auto* spawned_engine = reinterpret_cast<EmbedderEngine*>(spawned);
+  EXPECT_TRUE(spawned_engine->IsSurfaceCreationPendingForTesting());
+
+  // The Dart entrypoint can run while the engine remains headless and has no
+  // rendering surface.
   latch.Wait();
+  EXPECT_TRUE(spawned_engine->IsSurfaceCreationPendingForTesting());
   ASSERT_EQ(FlutterEngineShutdown(spawned), kSuccess);
 }
 
@@ -4699,6 +4705,8 @@ TEST_F(EmbedderTest, SpawnedEngineCanRender) {
   builder.SetSurface(DlISize(800, 600));
   auto parent = builder.LaunchEngine();
   ASSERT_TRUE(parent.is_valid());
+  EXPECT_FALSE(reinterpret_cast<EmbedderEngine*>(parent.get())
+                   ->IsSurfaceCreationPendingForTesting());
 
   FlutterSpawnConfig config = {};
   config.struct_size = sizeof(FlutterSpawnConfig);
@@ -4710,6 +4718,8 @@ TEST_F(EmbedderTest, SpawnedEngineCanRender) {
   FlutterEngine spawned = nullptr;
   ASSERT_EQ(FlutterEngineSpawn(parent.get(), &config, &spawned), kSuccess);
   ASSERT_NE(spawned, nullptr);
+  auto* spawned_engine = reinterpret_cast<EmbedderEngine*>(spawned);
+  EXPECT_TRUE(spawned_engine->IsSurfaceCreationPendingForTesting());
 
   // Register the callback that is executed once the next frame is drawn by
   // the spawned engine.
@@ -4728,9 +4738,16 @@ TEST_F(EmbedderTest, SpawnedEngineCanRender) {
   event.height = 600;
   event.pixel_ratio = 1.0;
   ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(spawned, &event), kSuccess);
+  EXPECT_FALSE(spawned_engine->IsSurfaceCreationPendingForTesting());
 
-  // Producing a frame requires the rendering surface that is created when
-  // the spawned engine's platform view is notified of its creation.
+  // Subsequent metrics and resizes must not repeat surface initialization.
+  event.width = 801;
+  event.height = 601;
+  ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(spawned, &event), kSuccess);
+  EXPECT_FALSE(spawned_engine->IsSurfaceCreationPendingForTesting());
+
+  // Producing a frame requires the rendering surface that is created by the
+  // first window metrics event.
   frame_latch.Wait();
 
   ASSERT_EQ(FlutterEngineShutdown(spawned), kSuccess);

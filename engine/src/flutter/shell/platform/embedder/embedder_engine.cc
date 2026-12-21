@@ -213,6 +213,14 @@ bool EmbedderEngine::SetViewportMetrics(
     return false;
   }
 
+  if (surface_creation_pending_) {
+    surface_creation_pending_ = false;
+    if (!NotifyCreated()) {
+      surface_creation_pending_ = true;
+      return false;
+    }
+  }
+
   auto platform_view = shell_->GetPlatformView();
   if (!platform_view) {
     return false;
@@ -460,11 +468,10 @@ std::unique_ptr<EmbedderEngine> EmbedderEngine::Spawn(
   auto spawned_engine = std::make_unique<EmbedderEngine>(
       thread_host_, task_runners_, std::move(spawned_shell),
       std::move(external_texture_resolver));
-  // The shell is already running, but it does not have a rendering surface
-  // yet. Create it now, mirroring the NotifyCreated step of the normal
-  // FlutterEngineRunInitialized sequence; there is no public API through
-  // which the embedder could do this for a spawned engine later.
-  spawned_engine->NotifyCreated();
+  // Dart startup does not require a rendering surface. Defer surface creation
+  // until the embedder has attached its renderer and sent viewport metrics.
+  // Engines that never receive viewport metrics remain headless.
+  spawned_engine->surface_creation_pending_ = true;
   spawned_engine->SetSpawnSources(renderer_config_, project_args_);
   return spawned_engine;
 }
