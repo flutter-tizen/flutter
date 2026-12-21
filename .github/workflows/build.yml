@@ -70,18 +70,18 @@ jobs:
           cd flutter
           sed -i "s/Wno-nontrivial-memcall/Wno-nontrivial-memaccess/g" engine/src/build/config/compiler/BUILD.gn
 
-          OPT_ARGS="--no-lto" GN_ARGS="" SLIMPELLER_ARG=""
+          OPT_ARGS="--no-lto" SLIMPELLER_ARG=""
           if [ "${{ matrix.mode }}" != debug ] && [ -x /tizen_tools/toolchains/bin/ld.lld ]; then
             OPT_ARGS="--optimize-for-size"
           else
+            if [ "${{ matrix.mode }}" != debug ]; then
+              echo "::warning::ld.lld not found. Building ${{ matrix.arch }} ${{ matrix.mode }} without -Os, LTO or ICF."
+            fi
             # The system linker supports neither LTO nor this option.
             sed -i "/-Wl,--undefined-version/d" engine/src/build/config/compiler/BUILD.gn
           fi
-          if [ "${{ matrix.mode }}" = release ]; then
-            GN_ARGS="linux_unwind_tables=false"
-            if [ "${{ matrix.variant }}" = slimpeller ]; then
-              SLIMPELLER_ARG="--slimpeller"
-            fi
+          if [ "${{ matrix.variant }}" = slimpeller ]; then
+            SLIMPELLER_ARG="--slimpeller"
           fi
 
           engine/src/flutter/tools/gn \
@@ -96,7 +96,6 @@ jobs:
             --runtime-mode ${{ matrix.mode }} \
             --enable-fontconfig \
             --disable-desktop-embeddings \
-            ${GN_ARGS:+--gn-args "$GN_ARGS"} \
             --target-dir build
           cd engine/src
           ninja -C out/build flutter_engine_library
@@ -107,13 +106,10 @@ jobs:
         run: |
           cd flutter
 
-          # Keep -O2 on x64 emulators; drop unwind tables in release.
-          GN_ARGS="" SLIMPELLER_ARG=""
-          if [ "${{ matrix.mode }}" = release ]; then
-            GN_ARGS="linux_unwind_tables=false"
-            if [ "${{ matrix.variant }}" = slimpeller ]; then
-              SLIMPELLER_ARG="--slimpeller"
-            fi
+          # Keep -O2 on x64 emulators.
+          SLIMPELLER_ARG=""
+          if [ "${{ matrix.variant }}" = slimpeller ]; then
+            SLIMPELLER_ARG="--slimpeller"
           fi
 
           engine/src/flutter/tools/gn \
@@ -125,7 +121,6 @@ jobs:
           --runtime-mode ${{ matrix.mode }} \
           --enable-fontconfig \
           --disable-desktop-embeddings \
-          ${GN_ARGS:+--gn-args "$GN_ARGS"} \
           --target-dir build
 
           cd engine/src
