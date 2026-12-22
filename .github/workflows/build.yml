@@ -70,7 +70,7 @@ jobs:
           cd flutter
           sed -i "s/Wno-nontrivial-memcall/Wno-nontrivial-memaccess/g" engine/src/build/config/compiler/BUILD.gn
 
-          OPT_ARGS="--no-lto" SLIMPELLER_ARG=""
+          OPT_ARGS="--no-lto"
           if [ "${{ matrix.mode }}" != debug ] && [ -x /tizen_tools/toolchains/bin/ld.lld ]; then
             OPT_ARGS="--optimize-for-size"
           else
@@ -80,16 +80,13 @@ jobs:
             # The system linker supports neither LTO nor this option.
             sed -i "/-Wl,--undefined-version/d" engine/src/build/config/compiler/BUILD.gn
           fi
-          if [ "${{ matrix.variant }}" = slimpeller ]; then
-            SLIMPELLER_ARG="--slimpeller"
-          fi
 
           engine/src/flutter/tools/gn \
             --target-os linux \
             --linux-cpu ${{ matrix.arch }} \
             --no-goma \
             $OPT_ARGS \
-            $SLIMPELLER_ARG \
+            ${{ matrix.variant == 'slimpeller' && '--slimpeller' || '' }} \
             --target-toolchain /tizen_tools/toolchains \
             --target-sysroot /tizen_tools/sysroot/${{ matrix.arch }} \
             --target-triple ${{ matrix.triple }} \
@@ -107,16 +104,11 @@ jobs:
           cd flutter
 
           # Keep -O2 on x64 emulators.
-          SLIMPELLER_ARG=""
-          if [ "${{ matrix.variant }}" = slimpeller ]; then
-            SLIMPELLER_ARG="--slimpeller"
-          fi
-
           engine/src/flutter/tools/gn \
           --target-os linux \
           --linux-cpu ${{ matrix.arch }} \
           --no-goma \
-          $SLIMPELLER_ARG \
+          ${{ matrix.variant == 'slimpeller' && '--slimpeller' || '' }} \
           --target-triple ${{ matrix.triple }} \
           --runtime-mode ${{ matrix.mode }} \
           --enable-fontconfig \

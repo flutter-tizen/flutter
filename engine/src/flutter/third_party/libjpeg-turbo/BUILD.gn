@@ -96,20 +96,15 @@ config("libjpeg_config") {
 }
 
 # Enable ARM NEON on Linux (arm32 uses GNU as syntax).
-_linux_arm_simd =
-    is_linux && (current_cpu == "arm64" ||
-                 (current_cpu == "arm" && arm_version >= 7 &&
-                  (arm_use_neon || arm_optionally_use_neon)))
+_linux_arm_simd = is_linux && (current_cpu == "arm64" ||
+                               (current_cpu == "arm" && arm_version >= 7 &&
+                                (arm_use_neon || arm_optionally_use_neon)))
 
 # Keep codec at -O2 in size-optimized builds.
 _optimize_for_speed = !is_debug && optimize_for_size
 
 static_library("simd") {
   configs += [ ":libjpeg_config" ]
-  if (_optimize_for_speed) {
-    configs -= [ "//build/config/compiler:optimize" ]
-    configs += [ "//build/config/compiler:optimize_max" ]
-  }
 
   if ((!is_fuchsia || using_fuchsia_sdk) && !_linux_arm_simd) {
     sources = [ "$_source_location/jsimd_none.c" ]
