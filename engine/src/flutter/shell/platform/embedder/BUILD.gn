@@ -118,9 +118,11 @@ template("embedder_source_set") {
       sources += [
         "embedder_external_texture_gl.cc",
         "embedder_external_texture_gl.h",
-        "embedder_surface_gl_skia.cc",
         "embedder_surface_gl_skia.h",
       ]
+      if (!slimpeller) {
+        sources += [ "embedder_surface_gl_skia.cc" ]
+      }
 
       if (impeller_supports_rendering) {
         sources += [
@@ -169,9 +171,11 @@ template("embedder_source_set") {
       sources += [
         "embedder_external_texture_vulkan.cc",
         "embedder_external_texture_vulkan.h",
-        "embedder_surface_vulkan.cc",
         "embedder_surface_vulkan.h",
       ]
+      if (!slimpeller) {
+        sources += [ "embedder_surface_vulkan.cc" ]
+      }
 
       if (impeller_supports_rendering) {
         sources += [
